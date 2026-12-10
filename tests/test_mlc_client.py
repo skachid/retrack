@@ -14,7 +14,7 @@ from retrack.__main__ import main as cli_main
 from retrack.mlc_client import MLCAuthError, MLCClient, MLCError
 from retrack.web import log_mlc_failure
 
-USER, PASSWORD, TOKEN = "label@example.com", "s3cret-pass", "tok-abc123"
+USER, PASSWORD, TOKEN, ID_TOKEN = "label@example.com", "s3cret-pass", "tok-abc123", "id-xyz789"
 
 
 def answer(status, body=None, text=None):
@@ -48,7 +48,7 @@ def client_with(*answers):
 
 
 def no_secrets(text):
-    return USER not in text and PASSWORD not in text and TOKEN not in text
+    return all(secret not in text for secret in (USER, PASSWORD, TOKEN, ID_TOKEN))
 
 
 LOGIN_OK = answer(200, {"accessToken": TOKEN, "tokenType": "Bearer", "expiresIn": "3600"})
@@ -143,6 +143,30 @@ def test_search_not_found_is_an_empty_list():
     assert client.search_recordings("USRC17607839") == []
 
 
+# ---- Which token The MLC accepts -------------------------------------------------------------
+
+LOGIN_BOTH = answer(200, {"accessToken": TOKEN, "idToken": ID_TOKEN, "tokenType": "Bearer"})
+REFUSED = answer(401, {"message": "Unauthorized"})
+
+
+def test_refused_access_token_falls_back_to_the_id_token_and_keeps_it():
+    found = [{"mlcsongCode": "AB1234"}]
+    client = client_with(LOGIN_BOTH, REFUSED, LOGIN_BOTH, REFUSED, answer(200, found),
+                         answer(200, found))
+    assert client.search_recordings("USRC17607839") == found
+    assert client.token_kind == "idToken"
+    assert client.search_recordings("USRC17607839") == found  # next call: idToken straight away
+    auth = [sent["headers"]["Authorization"] for sent in client.session.sent if sent["headers"]]
+    assert auth == [f"Bearer {TOKEN}", f"Bearer {TOKEN}", f"Bearer {ID_TOKEN}", f"Bearer {ID_TOKEN}"]
+
+
+def test_without_an_id_token_a_refused_token_stays_an_error():
+    client = client_with(LOGIN_OK, REFUSED, LOGIN_OK, REFUSED)
+    with pytest.raises(MLCError) as caught:
+        client.search_recordings("USRC17607839")
+    assert caught.value.status == 401 and client.token_kind == "accessToken"
+
+
 # ---- python -m retrack mlc-check ISRC ---------------------------------------------------------
 
 def run_check(*answers, argv=("usrc1-76-07839",)):
@@ -193,3 +217,21 @@ def test_web_log_line_has_status_endpoint_and_message():
     log_mlc_failure(ValueError("a bug, not The MLC"), lines.append)
     assert lines == ["MLC call failed: POST /oauth/token -> HTTP 401: Bad credentials",
                      "MLC call failed: POST /search/recordings -> no HTTP answer: no answer (ReadTimeout)"]
+
+
+def test_mlc_check_after_a_401_tries_every_token_and_header_style():
+    code, output = run_check(LOGIN_BOTH, REFUSED, LOGIN_BOTH, REFUSED, REFUSED,  # the normal call
+                             REFUSED, REFUSED, answer(200, []), REFUSED)        # the four styles
+    assert code == 1
+    assert "Login answer fields (names only): accessToken, idToken, tokenType" in output
+    assert "POST /search/recordings -> HTTP 401: Unauthorized" in output
+    lines = [line.split("Authorization: ")[1].split() for line in output.splitlines()
+             if "Authorization: " in line and "->" in line]
+    assert lines == [["Bearer", "<accessToken>", "->", "HTTP", "401"], ["<accessToken>", "->", "HTTP", "401"],
+                     ["Bearer", "<idToken>", "->", "HTTP", "200"], ["<idToken>", "->", "HTTP", "401"]]
+    assert no_secrets(output)
+
+
+def test_mlc_check_says_which_token_worked():
+    code, output = run_check(LOGIN_BOTH, REFUSED, LOGIN_BOTH, REFUSED, answer(200, [{"mlcsongCode": "AB1234"}]))
+    assert code == 0 and "Sent: Authorization: Bearer <idToken>" in output and no_secrets(output)

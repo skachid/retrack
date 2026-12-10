@@ -41,16 +41,22 @@ def main(argv, make_client=MLCClient, out=print):
             out("   The MLC didn't answer the login properly; this isn't about your login details.")
         return 1
     out(f"   OK (HTTP {client.last_status}), got an access token (not shown).")
+    out(f"   Login answer fields (names only): {', '.join(client.login_fields) or 'none'}")
 
     out(f"2. Look up ISRC {isrc}: POST {SEARCH}")
     try:
         recordings = client.search_recordings(isrc)
     except MLCError as e:
         out(f"   {e.details()}")
+        if e.status == 401:
+            out("   The login worked but the token was refused. Trying each token and header style:")
+            for label, outcome in client.try_auth_styles(SEARCH, {"isrc": isrc}):
+                out(f"     Authorization: {label:<22} -> {outcome}")
         return 1
     codes = sorted({r.get("mlcsongCode") for r in recordings if isinstance(r, dict)} - {None})
     out(f"   OK (HTTP {client.last_status}), {len(recordings)} recording(s) found"
         + (f", MLC song code(s): {', '.join(codes)}" if codes else "") + ".")
+    out(f"   Sent: Authorization: Bearer <{client.token_kind}>")
     return 0
 
 

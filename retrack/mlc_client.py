@@ -104,12 +104,16 @@ class MLCClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.session = requests.Session()
-        self._token = None
+        self._token = None       # the token we send: the accessToken, or the idToken (see _post)
+        self._access_token = None
+        self._id_token = None
+        self.token_kind = "accessToken"  # which of the two The MLC accepts; switches to "idToken" on a 401
+        self.login_fields = []   # field names (never values) of the last login answer, for mlc-check
         self.last_status = None  # HTTP status of the last call, or None if nothing came back
 
     def _hide_secrets(self, text):
         """Blank out the username, password and token, in case an answer echoes them."""
-        for secret in (self.username, self.password, self._token):
+        for secret in (self.username, self.password, self._token, self._access_token, self._id_token):
             if secret:
                 text = text.replace(secret, "***")
         return text
@@ -157,7 +161,10 @@ class MLCClient:
             # Name the fields we did get (never their values) so a renamed field shows up.
             raise MLCAuthError(f"no accessToken in the answer (fields: {', '.join(sorted(data)) or 'none'})",
                                endpoint=path, status=resp.status_code)
-        self._token = data["accessToken"]
+        self.login_fields = sorted(data)
+        self._access_token = data["accessToken"]
+        self._id_token = data.get("idToken")
+        self._token = self._id_token if self.token_kind == "idToken" and self._id_token else self._access_token
 
     def _post(self, path, body):
         if self._token is None:
@@ -165,6 +172,12 @@ class MLCClient:
         resp = self._send(path, body, {"Authorization": f"Bearer {self._token}"})
         if resp.status_code == 401:  # token expired -> log in again once
             self._login()
+            resp = self._send(path, body, {"Authorization": f"Bearer {self._token}"})
+        if resp.status_code == 401 and self.token_kind == "accessToken" and self._id_token:
+            # A fresh accessToken was refused too. The spec doesn't say which token to send;
+            # its login answer is shaped like AWS Cognito's, and APIs behind Cognito often
+            # accept only the idToken. Try it, and keep using it if it works.
+            self.token_kind, self._token = "idToken", self._id_token
             resp = self._send(path, body, {"Authorization": f"Bearer {self._token}"})
         if resp.status_code == 404:
             return []
@@ -183,6 +196,26 @@ class MLCClient:
     def check_login(self):
         """Log in and nothing else (for `python -m retrack mlc-check`)."""
         self._login()
+
+    def try_auth_styles(self, path, body):
+        """For mlc-check, after a 401: which token and header style does The MLC accept?
+
+        Sends the same request with each token, with and without "Bearer ". Returns
+        [(label, outcome)], where label names the style ("Bearer <idToken>"), never the token.
+        """
+        results = []
+        for kind, token in (("accessToken", self._access_token), ("idToken", self._id_token)):
+            for prefix in ("Bearer ", ""):
+                label = f"{prefix}<{kind}>"
+                if not token:
+                    results.append((label, "not in the login answer"))
+                    continue
+                try:
+                    resp = self._send(path, body, {"Authorization": prefix + token})
+                    results.append((label, f"HTTP {resp.status_code}"))
+                except MLCError as e:
+                    results.append((label, e.details()))
+        return results
 
     def search_recordings(self, isrc):
         return self._post("/search/recordings", {"isrc": isrc})
