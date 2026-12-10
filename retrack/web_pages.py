@@ -27,7 +27,7 @@ from .payments import DEMO, DEMO_BANNER, TEST, TEST_BANNER
 from .importer import FIELDS, LOW_CONFIDENCE, REQUIRED, SAMPLE_ROWS, column_letter
 from .privacy import privacy_items
 from .sessions import SESSION_SECONDS
-from .report import CSS_PATH, GROUPS, MANUAL_CHECKS, date_text, findings_html, groups_html, summary_html
+from .report import CSS_PATH, GROUPS, MANUAL_CHECKS, catalog_title, date_text, findings_html, groups_html, summary_html
 
 HERE = Path(__file__).parent
 
@@ -529,7 +529,7 @@ def results_page(session, mock=False, error=None, notice="", selected=None, addo
     <div class="container">
       <div class="results-head">
         <div>
-          <h1 id="results-title">Results for {escape(session.filename)}</h1>
+          <h1 id="results-title">Results for {escape(catalog_title(session.filename))}</h1>
           <p class="results-meta">Checked {date_text()}</p>
         </div>
         <div class="head-actions">
@@ -547,7 +547,7 @@ def results_page(session, mock=False, error=None, notice="", selected=None, addo
       {privacy_panel(session, mock)}
     </div>
   </section>"""
-    return layout(f"Results for {session.filename}, Retrack", body, mock, step="report")
+    return layout(f"Results for {catalog_title(session.filename)}, Retrack", body, mock, step="report")
 
 
 # ---- 5. Pay, then the fix pack ---------------------------------------------------------------

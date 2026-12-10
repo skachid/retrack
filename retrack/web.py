@@ -51,7 +51,7 @@ from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import requests
 
@@ -121,6 +121,21 @@ def read_upload(content_type, body):
         if isinstance(value, tuple) and value[1]:
             return value
     raise UploadError("Choose a .csv or .xlsx file, then press Upload.")
+
+
+def report_download_name(filename):
+    """The downloaded report keeps the user's original file name (without its extension):
+    "Retrack Test_ NOFX - Sheet1.csv" -> "Retrack Test_ NOFX - Sheet1 - Retrack report.html".
+    Only the headings on screen use the tidied catalog_title()."""
+    stem = Path(filename or "").stem.strip()
+    return f"{stem} - Retrack report.html" if stem else "Retrack report.html"
+
+
+def attachment(name):
+    """A Content-Disposition header value that's safe for any file name (RFC 6266):
+    a plain-ASCII filename= for old browsers, and the exact name, UTF-8 encoded, in filename*=."""
+    plain = "".join(c if " " <= c <= "~" and c not in '"\\/' else "_" for c in name)
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
 def check_file_type(filename):
@@ -630,7 +645,7 @@ def make_handler(config):
             if session.state != "done":
                 return self._redirect(f"/s/{session.id}/progress")
             html = render_html(session.results, catalog_name=session.filename, mock=mock)
-            self._send(200, html, headers=[("Content-Disposition", 'attachment; filename="retrack-report.html"')])
+            self._send(200, html, headers=[("Content-Disposition", attachment(report_download_name(session.filename)))])
 
         def get_import_problems_csv(self, session):
             path = session.folder / "import_problems.csv"

@@ -12,7 +12,7 @@ from retrack import preview
 from retrack.__main__ import main
 from retrack.checker import CatalogRow, Result, RED, check_catalog, load_catalog
 from retrack.mlc_client import MockClient
-from retrack.report import render_html
+from retrack.report import catalog_title, render_html
 
 ROOT = Path(__file__).parent.parent
 
@@ -26,6 +26,30 @@ def html():
 
 
 # ---- What the report says ------------------------------------------------------
+
+@pytest.mark.parametrize("filename,title", [
+    ("Retrack Test_ NOFX - Sheet1.csv", "Retrack Test NOFX"),   # Google Sheets / Excel tab name
+    ("Catalog 2024 - Sheet12.csv", "Catalog 2024"),
+    ("Releases-Table 1.csv", "Releases"),                       # Numbers export
+    ("my_label__catalog.xlsx", "my label catalog"),             # underscores -> one space each run
+    ("  Songs  -- final .csv", "Songs - final"),                # extra spaces and dashes
+    ("Q1 _ ( draft ).csv", "Q1 (draft)"),
+    ("Rock & Roll (2024).xlsx", "Rock & Roll (2024)"),          # ordinary punctuation stays
+    ("v1.2 catalog.csv", "v1.2 catalog"),                       # only the extension is dropped
+    ("Spreadsheet.csv", "Spreadsheet"),                         # "sheet" inside a word stays
+    ("Sheet1.csv", "Your catalog"),                             # nothing sensible left
+    ("___.csv", "Your catalog"),
+    ("---.xlsx", "Your catalog"),
+    ("", "Your catalog"),
+])
+def test_catalog_title_tidies_the_file_name(filename, title):
+    assert catalog_title(filename) == title
+
+
+def test_report_shows_the_tidy_name():
+    out = render_html([], catalog_name="Retrack Test_ NOFX - Sheet1.csv")
+    assert "for Retrack Test NOFX</span>" in out and "Sheet1" not in out and ".csv" not in out
+
 
 def test_summary_shows_the_three_counts(html):
     # sample catalog: 2 red, 2 yellow, 1 green

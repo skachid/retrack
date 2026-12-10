@@ -2,6 +2,7 @@
 
 import csv
 import datetime
+import re
 from html import escape
 from pathlib import Path
 
@@ -305,11 +306,39 @@ def date_text(day=None):
     return f"{day.day} {day:%B %Y}"
 
 
+SPREADSHEET_SUFFIXES = {".csv", ".xlsx", ".xls", ".tsv", ".txt"}
+FALLBACK_TITLE = "Your catalog"
+
+
+def catalog_title(filename):
+    """A file name made readable, for headings: "Retrack Test_ NOFX - Sheet1.csv" -> "Retrack Test NOFX".
+
+    Drops the extension and a trailing sheet name that Google Sheets, Excel or Numbers
+    add on export (" - Sheet1", "-Table 1"), turns underscores into spaces, and tidies
+    extra spaces and stray punctuation. If nothing with a letter or digit is left, it's
+    "Your catalog". Display only: the original name is kept everywhere else.
+    """
+    name = Path(filename or "").name
+    if Path(name).suffix.lower() in SPREADSHEET_SUFFIXES:
+        name = Path(name).stem
+    name = name.replace("_", " ")
+    # A sheet name at the end, after a dash (or on its own): " - Sheet1", "-Table 1"
+    name = re.sub(r"(^|\s*[-–—]\s*)(sheet|table)\s*\d*\s*$", "", name, flags=re.IGNORECASE)
+    name = re.sub(r"\s*[-–—](\s*[-–—])+\s*", " - ", name)  # "a -- b", "a - - b" -> "a - b"
+    name = re.sub(r"\s+([,.;:!?)\]])", r"\1", name)          # no space before punctuation...
+    name = re.sub(r"([(\[])\s+", r"\1", name)                # ...or after an opening bracket
+    name = re.sub(r"\s+", " ", name)
+    name = name.strip(" -–—.,;:|")
+    return name if re.search(r"\w", name) else FALLBACK_TITLE
+
+
 def render_html(results, catalog_name="", mock=False, checked_on=None):
-    """Build the whole report as one HTML string (red songs first)."""
+    """Build the whole report as one HTML string (red songs first).
+
+    catalog_name is the file name as the user had it; the report shows catalog_title() of it."""
     checked = date_text(checked_on)
     manual = "".join(f'<li><a href="{escape(url)}">{escape(name)}</a></li>' for name, url in MANUAL_CHECKS)
-    catalog_text = f" for {escape(catalog_name)}" if catalog_name else ""
+    catalog_text = f" for {escape(catalog_title(catalog_name))}" if catalog_name else ""
     css = CSS_PATH.read_text(encoding="utf-8")
 
     return f"""<!doctype html>

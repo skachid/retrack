@@ -209,7 +209,7 @@ def test_full_flow_upload_columns_scan_report_fix_pack_download(server):
     # 4. the report, with import notes and the songs to tick
     status, page = text(server, f"/s/{sid}/results")
     assert status == 200
-    assert "Results for label_catalog_messy.xlsx" in page
+    assert "Results for label catalog messy</h1>" in page  # the tidy name (catalog_title)
     assert "notes from reading your file" in page
     assert COMPLIANCE_TEXT in page
     ids = fixable_ids(page)
@@ -635,6 +635,27 @@ def test_compliance_text_on_report_and_download_pages(server):
                      content_type="application/x-www-form-urlencoded")
     for page in (results, report, review):
         assert COMPLIANCE_TEXT in page
+
+
+def test_results_show_a_tidy_name_and_the_download_keeps_the_original(server):
+    sid = upload_ok(server, filename="Retrack Test_ NOFX - Sheet1.csv")
+    scan(server, sid)
+    assert wait_done(server, sid)["state"] == "done"
+    _, page = text(server, f"/s/{sid}/results")
+    assert "Results for Retrack Test NOFX</h1>" in page
+    assert "<title>Results for Retrack Test NOFX, Retrack</title>" in page
+    status, headers, body = call(server, f"/s/{sid}/report.html")
+    assert status == 200 and "for Retrack Test NOFX</span>" in body.decode()
+    disposition = headers["Content-Disposition"]
+    assert 'filename="Retrack Test_ NOFX - Sheet1 - Retrack report.html"' in disposition
+    assert "filename*=UTF-8''Retrack%20Test_%20NOFX%20-%20Sheet1%20-%20Retrack%20report.html" in disposition
+
+
+def test_report_download_name_is_safe_for_any_file_name():
+    disposition = web.attachment(web.report_download_name('Beyoncé "live".xlsx'))
+    assert disposition.startswith('attachment; filename="Beyonc_ _live_ - Retrack report.html"; ')
+    assert disposition.endswith("filename*=UTF-8''Beyonc%C3%A9%20%22live%22%20-%20Retrack%20report.html")
+    assert web.report_download_name("") == "Retrack report.html"
 
 
 def test_sample_data_banner_on_every_page_in_mock_mode(server):
