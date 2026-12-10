@@ -149,15 +149,27 @@ LOGIN_BOTH = answer(200, {"accessToken": TOKEN, "idToken": ID_TOKEN, "tokenType"
 REFUSED = answer(401, {"message": "Unauthorized"})
 
 
-def test_refused_access_token_falls_back_to_the_id_token_and_keeps_it():
+def sent_auth(client):
+    return [sent["headers"]["Authorization"] for sent in client.session.sent if sent["headers"]]
+
+
+def test_the_id_token_is_sent_first_with_no_wasted_calls():
+    # The MLC's search accepts the idToken (checked with mlc-check), so it goes first.
+    found = [{"mlcsongCode": "AB1234"}]
+    client = client_with(LOGIN_BOTH, answer(200, found))
+    assert client.search_recordings("USRC17607839") == found
+    assert len(client.session.sent) == 2  # one login, one search
+    assert sent_auth(client) == [f"Bearer {ID_TOKEN}"] and client.token_kind == "idToken"
+
+
+def test_refused_id_token_falls_back_to_the_access_token_and_keeps_it():
     found = [{"mlcsongCode": "AB1234"}]
     client = client_with(LOGIN_BOTH, REFUSED, LOGIN_BOTH, REFUSED, answer(200, found),
                          answer(200, found))
     assert client.search_recordings("USRC17607839") == found
-    assert client.token_kind == "idToken"
-    assert client.search_recordings("USRC17607839") == found  # next call: idToken straight away
-    auth = [sent["headers"]["Authorization"] for sent in client.session.sent if sent["headers"]]
-    assert auth == [f"Bearer {TOKEN}", f"Bearer {TOKEN}", f"Bearer {ID_TOKEN}", f"Bearer {ID_TOKEN}"]
+    assert client.token_kind == "accessToken"
+    assert client.search_recordings("USRC17607839") == found  # next call: accessToken straight away
+    assert sent_auth(client) == [f"Bearer {ID_TOKEN}", f"Bearer {ID_TOKEN}", f"Bearer {TOKEN}", f"Bearer {TOKEN}"]
 
 
 def test_without_an_id_token_a_refused_token_stays_an_error():
@@ -232,6 +244,10 @@ def test_mlc_check_after_a_401_tries_every_token_and_header_style():
     assert no_secrets(output)
 
 
-def test_mlc_check_says_which_token_worked():
-    code, output = run_check(LOGIN_BOTH, REFUSED, LOGIN_BOTH, REFUSED, answer(200, [{"mlcsongCode": "AB1234"}]))
-    assert code == 0 and "Sent: Authorization: Bearer <idToken>" in output and no_secrets(output)
+@pytest.mark.parametrize("answers,used", [
+    ((LOGIN_BOTH, answer(200, [{"mlcsongCode": "AB1234"}])), "idToken"),
+    ((LOGIN_BOTH, REFUSED, LOGIN_BOTH, REFUSED, answer(200, [{"mlcsongCode": "AB1234"}])), "accessToken"),
+])
+def test_mlc_check_says_which_token_worked(answers, used):
+    code, output = run_check(*answers)
+    assert code == 0 and f"Sent: Authorization: Bearer <{used}>" in output and no_secrets(output)

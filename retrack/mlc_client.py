@@ -107,7 +107,9 @@ class MLCClient:
         self._token = None       # the token we send: the accessToken, or the idToken (see _post)
         self._access_token = None
         self._id_token = None
-        self.token_kind = "accessToken"  # which of the two The MLC accepts; switches to "idToken" on a 401
+        # Which token we send. The MLC's search accepts the idToken (checked with mlc-check,
+        # Dec 2026; the login answer is AWS Cognito-shaped). The accessToken is the fallback.
+        self.token_kind = "idToken"
         self.login_fields = []   # field names (never values) of the last login answer, for mlc-check
         self.last_status = None  # HTTP status of the last call, or None if nothing came back
 
@@ -164,7 +166,9 @@ class MLCClient:
         self.login_fields = sorted(data)
         self._access_token = data["accessToken"]
         self._id_token = data.get("idToken")
-        self._token = self._id_token if self.token_kind == "idToken" and self._id_token else self._access_token
+        if not self._id_token:  # no idToken in the answer: the accessToken is all we have
+            self.token_kind = "accessToken"
+        self._token = self._id_token if self.token_kind == "idToken" else self._access_token
 
     def _post(self, path, body):
         if self._token is None:
@@ -173,11 +177,10 @@ class MLCClient:
         if resp.status_code == 401:  # token expired -> log in again once
             self._login()
             resp = self._send(path, body, {"Authorization": f"Bearer {self._token}"})
-        if resp.status_code == 401 and self.token_kind == "accessToken" and self._id_token:
-            # A fresh accessToken was refused too. The spec doesn't say which token to send;
-            # its login answer is shaped like AWS Cognito's, and APIs behind Cognito often
-            # accept only the idToken. Try it, and keep using it if it works.
-            self.token_kind, self._token = "idToken", self._id_token
+        if resp.status_code == 401 and self.token_kind == "idToken":
+            # A fresh idToken was refused too. The spec doesn't say which token to send, so
+            # in case The MLC changes, try the accessToken, and keep using it if it works.
+            self.token_kind, self._token = "accessToken", self._access_token
             resp = self._send(path, body, {"Authorization": f"Bearer {self._token}"})
         if resp.status_code == 404:
             return []
