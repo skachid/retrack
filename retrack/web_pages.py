@@ -25,8 +25,9 @@ from .fixes import (ADDON_LABELS, ADDON_PRICE_USD, ADDONS, AI_SEARCH, ALL_SET, C
                     price_parts, sold_kind)
 from .payments import DEMO, DEMO_BANNER, TEST, TEST_BANNER
 from .importer import FIELDS, LOW_CONFIDENCE, REQUIRED, SAMPLE_ROWS, column_letter
-from .privacy import privacy_items
+from .privacy import leaves_heading, privacy_items, where_words
 from .sessions import SESSION_SECONDS
+from .hosting import is_hosted
 from .report import CSS_PATH, GROUPS, MANUAL_CHECKS, catalog_title, date_text, findings_html, groups_html, summary_html
 
 HERE = Path(__file__).parent
@@ -149,13 +150,13 @@ def privacy_list(smart_names, ai_search, mock, attrs=""):
 def delete_form(session):
     return (f'<form class="delete-form" method="post" action="/s/{session.id}/delete">'
             '<button class="btn btn--quiet" type="submit">Delete my files now</button>'
-            "<p class=\"helper\">Deletes your file and these results from this computer.</p></form>")
+            f"<p class=\"helper\">Deletes your file and these results from {where_words()}.</p></form>")
 
 
 def privacy_panel(session, mock):
     s = session.settings
     return f"""<section class="privacy" aria-labelledby="privacy-title">
-      <h2 id="privacy-title">What left this computer</h2>
+      <h2 id="privacy-title">{leaves_heading("did")}</h2>
       {privacy_list(s["smart_names"], s["ai_search"], mock)}
       {delete_form(session)}
     </section>"""
@@ -347,7 +348,7 @@ def _addons_html(session, offered, chosen, mock):
           {switches}
         </fieldset>
         <section class="privacy privacy--addons" aria-labelledby="leaves-title">
-          <h3 id="leaves-title">What will leave this computer</h3>
+          <h3 id="leaves-title">{leaves_heading("will")}</h3>
           <div aria-live="polite">{variants}</div>
         </section>"""
 
@@ -370,7 +371,7 @@ def progress_page(session, mock=False):
       <progress id="progress-bar" max="{max(session.total, 1)}" value="{session.done}">{session.done} of {session.total}</progress>
       <p class="lead">{escape(FINISH_LEAD if session.phase == "finish" else SCAN_LEAD)}</p>
       <section class="privacy" aria-labelledby="privacy-title">
-        <h2 id="privacy-title">What is leaving this computer</h2>
+        <h2 id="privacy-title">{leaves_heading("is")}</h2>
         {privacy_list(s["smart_names"], s["ai_search"], mock)}
       </section>
     </div>
@@ -616,7 +617,7 @@ def pay_page(session, plan, chosen, mock=False, payment_mode=DEMO, error=None, a
         {alert(*error) if error else ""}
         {hidden}
         <section class="privacy" aria-labelledby="leaves-title">
-          <h2 id="leaves-title">What will leave this computer</h2>
+          <h2 id="leaves-title">{leaves_heading("will")}</h2>
           {privacy_list(on[SMART_NAMES], on[AI_SEARCH], mock)}
         </section>
         <label class="attest"><input type="checkbox" name="attest" value="yes" required>
@@ -917,21 +918,48 @@ def session_template_ready(session):
 
 def privacy_page(mock=False, payment_mode=DEMO):
     head, sentence = payment_privacy(payment_mode)
+    if is_hosted():
+        lead = "What happens to your catalog on Retrack’s server, and what Retrack passes on."
+        when = "after 60 minutes, or sooner when you press Delete my files now"
+    else:
+        lead = "What happens to your catalog, and what leaves this computer."
+        when = "after 60 minutes, when you press Delete my files now, or when Retrack stops"
     items = privacy_items(False, False, mock) + [(head, sentence)]
     lst = "".join(f"<li><strong>{escape(h)}</strong><span>{escape(t)}</span></li>" for h, t in items)
     body = f"""
   <section class="flow" aria-labelledby="privacy-page-title">
     <div class="container narrow">
       <h1 id="privacy-page-title">Privacy</h1>
-      <p class="lead">What happens to your catalog, and what leaves this computer.</p>
+      <p class="lead">{lead}</p>
       <ul class="privacy-list single">{lst}</ul>
       <p class="helper">Smart names and AI search are off unless you turn them on; the pay step shows
-      exactly what each one sends before you pay. Uploads are deleted after 60 minutes, when you press
-      Delete my files now, or when Retrack stops.</p>
+      exactly what each one sends before you pay. Uploads are deleted {when}.</p>
       <div class="actions"><a class="btn" href="/">Back to Retrack</a></div>
     </div>
   </section>"""
     return layout("Privacy, Retrack", body, mock)
+
+
+# ---- Hosted: the invite code -----------------------------------------------------------------
+
+def invite_page(mock=False, error=None):
+    """Hosted only: the one question before anything else. No accounts: the right code
+    sets a cookie that lasts until the browser closes."""
+    body = f"""
+  <section class="flow" aria-labelledby="invite-title">
+    <div class="container narrow">
+      <h1 id="invite-title">Retrack is invite-only for now</h1>
+      <p class="lead">Enter the invite code you were sent. You’ll only be asked once in this browser.</p>
+      <form method="post" action="/invite">
+        {alert(*error) if error else ""}
+        <label for="code">Invite code</label>
+        <input id="code" name="code" type="password" autocomplete="off" required>
+        <div class="actions"><button class="btn" type="submit">Continue</button></div>
+      </form>
+      <p class="helper"><a href="/privacy">Privacy</a></p>
+    </div>
+  </section>"""
+    return layout("Invite code, Retrack", body, mock)
 
 
 # ---- Errors --------------------------------------------------------------------------------

@@ -1,0 +1,40 @@
+# Render Blueprint for Retrack's hosted test version. See docs/SETUP.md, "Hosting on Render".
+#
+# One web service, one instance: sessions (uploads, results, open orders) live in this
+# server's memory and temp folder, so a second instance would not know them.
+# Deploys are manual (autoDeployTrigger "off"): a deploy or restart wipes every session in
+# progress, so deploy when nobody is mid-order.
+services:
+  - type: web
+    name: retrack
+    runtime: python
+    plan: starter
+    numInstances: 1
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m retrack.web
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: RETRACK_HOSTED
+        value: "1"
+      - key: PYTHON_VERSION
+        value: "3.14.7"
+      # sync: false = Render asks for the value in its Dashboard; it's never stored in git.
+      - key: RETRACK_ORIGIN
+        sync: false
+      - key: RETRACK_INVITE_CODE
+        sync: false
+      - key: MLC_USERNAME
+        sync: false
+      - key: MLC_PASSWORD
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_PUBLISHABLE_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: RETRACK_AI_DAILY_LIMIT_USD
+        value: "5"

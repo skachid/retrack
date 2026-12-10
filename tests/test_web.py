@@ -454,12 +454,12 @@ def test_claude_not_set_up_is_explained_before_paying(tmp_path):
         # Reported as soon as the add-on is chosen on the results page, with the ticks kept...
         status, _, body = call(srv, f"/s/{sid}/fix", *form(songs + check_pairs(smart_names=True)))
         page = body.decode()
-        assert status == 503 and "The AI checks aren’t set up on this computer" in page
+        assert status == 503 and "The AI checks aren’t set up" in page
         assert 'id="smart_names" name="smart_names" value="on" data-addon="smart_names" checked' in page
         # ...and again on the pay step, before any payment.
         status, _, body = call(srv, f"/s/{sid}/pay", *form(songs + check_pairs(smart_names=True)
                                                            + [("attest", "yes")]))
-        assert status == 503 and "The AI checks aren’t set up on this computer" in body.decode()
+        assert status == 503 and "The AI checks aren’t set up" in body.decode()
         assert not srv.sessions.get(sid).paid_songs  # nothing unlocked
         status, headers, _ = call(srv, f"/s/{sid}/pay", *form(songs + [("attest", "yes")]))
         assert status == 303 and headers["Location"].endswith("/fixes")  # with both checks off it goes ahead

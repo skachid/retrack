@@ -42,6 +42,7 @@ Run the tests: `pytest`. They never read your `.env` and never call Stripe.
 | `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY` | Taking payment for the fix pack in the web UI | Optional: without them, "Pay (demo)" |
 | `STRIPE_WEBHOOK_SECRET` | Lets Stripe confirm payments directly (`whsec_...`) | Optional, recommended |
 | `RETRACK_PAYMENTS_LIVE` | Set to `1` only to allow a live Stripe key (real money) | Leave blank |
+| `RETRACK_HOSTED`, `RETRACK_ORIGIN`, `RETRACK_INVITE_CODE`, `PORT` | Hosted mode on Render (see [Hosting on Render](#hosting-on-render)) | Leave blank on your computer |
 
 ## Getting Stripe test keys
 
@@ -82,8 +83,74 @@ Keep `stripe listen` running while you test. Its secret stays the same between r
 
 Apply for The MLC's **Public Search API** on their Data Programs page: https://www.themlc.com/dqi. Once approved, put the login in `.env` as `MLC_USERNAME` and `MLC_PASSWORD`.
 
-## Hosting notes
+## Hosting on Render
 
-Retrack is built to run locally for now: it only answers this computer (127.0.0.1) and keeps uploads in a private temporary folder.
+Locally Retrack only answers this computer (127.0.0.1). For outside testers it can run on [Render](https://render.com) in **hosted mode** (`RETRACK_HOSTED=1`): it listens on Render's `PORT`, asks for an invite code once, accepts form posts only from your own address (`RETRACK_ORIGIN`), and limits how often one connection can upload, run a check or start a payment. Files live on Retrack's server, not the tester's computer, and are deleted within 60 minutes. Every compliance rule is the same as locally.
 
-- **A hosted version gets its own webhook secret.** In the Stripe Dashboard go to **Developers → Webhooks → Add endpoint**, enter `https://<your domain>/stripe/webhook`, choose the events `checkout.session.completed` and `checkout.session.async_payment_succeeded`, and put that endpoint's `whsec_...` signing secret in the server's environment. Don't reuse the CLI's secret.
+`render.yaml` in this repository describes the service (a *Blueprint*): one **Starter** web service, **one instance** (sessions live in the server's memory, so a second copy wouldn't know them), a health check at `/health`, and manual deploys. Not the free plan: it goes to sleep when idle, which wipes sessions.
+
+### 1. Connect GitHub
+
+1. Push this repository to GitHub (it's already there if `git push` works).
+2. Make an account at [render.com](https://render.com) and choose **Sign in with GitHub**.
+3. In the Render Dashboard, choose **New → Blueprint**. Allow Render to see the Retrack repository, pick it, and press **Connect**.
+4. Render reads `render.yaml` and shows one service, **retrack**. It asks for a value for each secret setting (next step).
+
+### 2. Set the environment variables
+
+Render asks for these because `render.yaml` marks them `sync: false`: their values are typed into Render and never stored in git. You can change them later in the service's **Environment** tab. Retrack prints a warning at startup naming any that are missing (never their values).
+
+| Variable | What to put | Notes |
+|---|---|---|
+| `RETRACK_ORIGIN` | The public address, e.g. `https://retrack.onrender.com` | No trailing path. You see the real address after the first deploy (top of the service page); put your best guess now and fix it then. Several are allowed, comma-separated. Without it every form is refused. |
+| `RETRACK_INVITE_CODE` | A long random code | Make one with `python3 -c "import secrets; print(secrets.token_urlsafe(12))"`. Without it nobody can get in. Changing it locks every tester out until they type the new one. |
+| `MLC_USERNAME`, `MLC_PASSWORD` | Retrack's Public Search API login | Needed for real checks. |
+| `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY` | Test keys (`rk_test_…`, `pk_test_…`) | See [Getting Stripe test keys](#getting-stripe-test-keys). A live key is refused unless `RETRACK_PAYMENTS_LIVE=1`. |
+| `STRIPE_WEBHOOK_SECRET` | The hosted endpoint's `whsec_…` secret | Leave it blank for now; step 5 makes it. |
+| `ANTHROPIC_API_KEY` | Your Claude API key | For the paid add-ons. |
+
+`RETRACK_HOSTED=1`, `PYTHON_VERSION` and `RETRACK_AI_DAILY_LIMIT_USD=5` are already set by `render.yaml`. Render sets `PORT` itself.
+
+Press **Apply**. Render installs `requirements.txt` and starts `python -m retrack.web`.
+
+### 3. Check it's running
+
+1. Open `https://<your address>/health`. It should say `{"ok": true}`.
+2. In the service's **Logs** tab, look for "Retrack is running in hosted mode" and any `Warning: … is not set` lines.
+3. If the address differs from what you put in `RETRACK_ORIGIN`, fix it in **Environment** and save (Render restarts the service).
+4. Open the address. You should see "Retrack is invite-only for now". Enter the code; you land on the upload page.
+
+### 4. Add a custom domain (optional)
+
+1. In the service, open **Settings → Custom Domains → Add Custom Domain** and enter e.g. `retrack.yourdomain.com`.
+2. Render shows a DNS record to add. At your domain provider (where you bought the domain), add that **CNAME** record pointing `retrack` to your `….onrender.com` address.
+3. Wait until Render shows the domain as **Verified** and the certificate as issued (minutes to an hour). Render handles HTTPS for you.
+4. Update `RETRACK_ORIGIN` to list the new address first: `https://retrack.yourdomain.com,https://retrack.onrender.com`. The first one is where Stripe sends customers back after paying.
+
+### 5. Add the hosted Stripe webhook
+
+The `whsec_…` secret from `stripe listen` only works for the CLI on your computer. The hosted Retrack needs its own endpoint and its own secret.
+
+1. In the Stripe Dashboard, in **test mode**, go to **Developers → Webhooks → Add endpoint**.
+2. Endpoint URL: `https://retrack.yourdomain.com/stripe/webhook` (your address from `RETRACK_ORIGIN`, plus `/stripe/webhook`).
+3. Events: choose exactly `checkout.session.completed` and `checkout.session.async_payment_succeeded`, then **Add endpoint**.
+4. On the endpoint's page, reveal the **Signing secret** (`whsec_…`) and copy it into Render as `STRIPE_WEBHOOK_SECRET`. Save (Render restarts the service).
+5. Test: upload a catalog, pay with card **4242 4242 4242 4242**, then check the endpoint's page in Stripe: the event should show **200**.
+
+The webhook is the one route that needs neither the invite code nor the Origin check: Stripe isn't a browser. Its signature check protects it instead.
+
+### 6. Invite testers
+
+Send each tester the address and the invite code. They type the code once; a cookie remembers it until they close the browser (no accounts). To lock everyone out, change `RETRACK_INVITE_CODE`.
+
+### 7. Deploying updates: deploy when nobody is mid-order
+
+Sessions live in the server's memory, so **a redeploy or restart wipes every session in progress** (uploads, results, open orders and paid-for fix pages) and resets the daily AI cap. So:
+
+- Deploys are manual (`autoDeployTrigger: "off"` in `render.yaml`): pushing to GitHub doesn't deploy by itself.
+- **Deploy when nobody is mid-order.** Tell testers first, or wait for a quiet hour. Then in Render press **Manual Deploy → Deploy latest commit**. Saving an environment variable restarts the service too, so the same rule applies.
+- Run `pytest` before you deploy.
+
+### Limits per connection
+
+Hosted, each connection (IP address) may upload 10 files, run 20 checks and start 20 payments an hour, and try 10 invite codes in 15 minutes (`RATE_LIMITS` in `retrack/hosting.py`). Over that, the page says "Too many tries" and nothing is charged. The address is taken from the last entry of `X-Forwarded-For`, the one Render's proxy adds; it is kept only in memory and never logged. The 5 MB upload, 500-song and AI limits are the same as locally.

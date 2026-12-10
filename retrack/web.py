@@ -1,7 +1,8 @@
-"""The Retrack web UI, on this computer only.
+"""The Retrack web UI: on this computer only, or hosted for testers (RETRACK_HOSTED=1).
 
     python -m retrack.web            # checks against the real MLC API (needs MLC_USERNAME/MLC_PASSWORD)
     python -m retrack.web --mock     # sample data: nothing leaves the computer
+    RETRACK_HOSTED=1 python -m retrack.web   # hosted mode (Render): see hosting.py
 
 The flow, one page per step (pages are built in web_pages.py):
   GET  /                        upload a spreadsheet (.csv or .xlsx, any columns)
@@ -23,6 +24,9 @@ The flow, one page per step (pages are built in web_pages.py):
   POST /s/<id>/template         an uploaded MLC template, bulk_work_registration.xlsx
   GET  /s/<id>/time_left        how long the fix page has left (the page's script asks)
   GET  /privacy                 what leaves this computer, and how payments work
+  GET  /health                  "ok", for Render's health check (no invite code needed, nor for
+                                /privacy, /invite and the Stripe webhook)
+  GET/POST /invite              hosted only: the invite code, kept in a cookie
   POST /stripe/webhook          Stripe says a checkout was paid (signed; the only POST without
                                 the Origin check, because Stripe isn't a browser)
   POST /s/<id>/delete           "Delete my files now"
@@ -36,6 +40,10 @@ wires them to web pages.
 Safety: it listens on 127.0.0.1 only, refuses POSTs from other websites
 (Origin check), serves nothing but its own pages, and keeps uploads in
 sessions.SessionStore, which deletes them when the server stops.
+
+Hosted (RETRACK_HOSTED=1): it listens on 0.0.0.0:$PORT, the Origin must be one of
+RETRACK_ORIGIN, every page but /health and the Stripe webhook needs the invite code,
+and each IP address is rate-limited on uploads, checks and payments (hosting.py).
 """
 
 import argparse
@@ -55,6 +63,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import requests
 
+from . import hosting
 from . import web_pages as pages
 from .ai import (DAILY_LIMIT_ENV, AIConfigError, DailySpend, MeteredClient, daily_limit_from_env)
 from .checker import RED, check_row, load_catalog, needs_ai_after_checkout
@@ -84,6 +93,9 @@ SESSION_PATH = re.compile(r"^/s/([A-Za-z0-9_-]{22})/(columns|check|scan|recheck|
                           r"fixes|fixes\.xlsx|bulk_match\.csv|template|bulk_work_registration\.xlsx|"
                           r"delete|time_left|report\.html|import_problems\.csv)$")
 WEBHOOK_PATH = "/stripe/webhook"
+# Hosted: which POSTs count against which per-IP limit (hosting.RATE_LIMITS).
+# /recheck can both run AI search and start a checkout, so it counts as both.
+RATE_LIMITED = {"columns": ("scan",), "scan": ("scan",), "recheck": ("scan", "pay"), "pay": ("pay",)}
 MAX_WEBHOOK_BYTES = 1_000_000
 
 
@@ -190,10 +202,14 @@ class WatchedWorkSearcher:
 MLC_LOGIN_FAILED = ("Retrack couldn’t log in to The MLC",
                     "The MLC turned down Retrack’s login. Check MLC_USERNAME and MLC_PASSWORD in your "
                     ".env file, then stop Retrack (Ctrl+C) and start it again. Your file is fine.")
+# Hosted, the tester can't fix the login or restart anything: say what they can do.
+MLC_LOGIN_FAILED_HOSTED = ("Retrack couldn’t log in to The MLC",
+                           "The MLC turned down Retrack’s login, so the check can’t run right now. "
+                           "Your file is fine. Please try again later.")
 MLC_DOWN = ("The MLC didn’t answer",
             "Nothing is wrong with your file. The MLC’s service may be busy or down. "
             "Wait a few minutes, then press Try the check again.")
-AI_MISSING = ("The AI checks aren’t set up on this computer",
+AI_MISSING = ("The AI checks aren’t set up",
               "Smart names and AI search need an API key for the AI service (ANTHROPIC_API_KEY, see "
               "docs/SETUP.md). Turn both checks off to go on without them, or set the key and restart Retrack.")
 ADDON_NOT_NEEDED = {
@@ -206,10 +222,10 @@ ADDON_NOT_NEEDED = {
 }
 NO_AI_CONSENT = ("Tick AI search first",
                  "These songs can only be placed with AI search, which sends their titles and writer names "
-                 "out of this computer. Tick the box to allow it, then press the button again.")
+                 "to an AI service. Tick the box to allow it, then press the button again.")
 FINISH_MLC_DOWN = ("The MLC didn’t answer while Retrack was working out your songs, so some of them "
                    "need checking by hand. Nothing you paid for is lost.")
-FINISH_NO_AI = ("The AI service isn’t set up on this computer, so Retrack couldn’t run the extra checks. "
+FINISH_NO_AI = ("The AI service isn’t set up, so Retrack couldn’t run the extra checks. "
                 "Those songs need checking by hand.")
 
 
@@ -218,7 +234,12 @@ def log_mlc_failure(e, log=None):
     The MLC's message. The page only says "didn't answer"; the terminal says why.
     MLCError never holds the username, password or token (MLCClient blanks them out)."""
     log = log or (lambda line: print(line, file=sys.stderr))
-    if isinstance(e, MLCError):
+    if isinstance(e, MLCError) and hosting.is_hosted() and e.endpoint not in (None, "/oauth/token"):
+        # Hosted logs are kept by Render: a search's error message could quote the ISRC or
+        # title we sent, so log only the endpoint and status. (Login errors hold no catalog data.)
+        status = f"HTTP {e.status}" if e.status is not None else "no HTTP answer"
+        log(f"MLC call failed: POST {e.endpoint} -> {status}")
+    elif isinstance(e, MLCError):
         log(f"MLC call failed: {e.details()}")
     elif isinstance(e, requests.RequestException):  # only from a client that doesn't wrap them
         log(f"MLC call failed: no answer ({type(e).__name__})")
@@ -256,13 +277,14 @@ def run_scan(session, make_client, name_matcher, work_searcher, on_done=None):
             session.finish_problem = FINISH_MLC_DOWN
             session.state = "done"
         elif isinstance(e, MLCAuthError):
-            session.fail(*MLC_LOGIN_FAILED)
+            session.fail(*(MLC_LOGIN_FAILED_HOSTED if hosting.is_hosted() else MLC_LOGIN_FAILED))
         elif isinstance(e, (MLCError, requests.RequestException)):
             session.fail(*MLC_DOWN)
         else:  # a bug: say so plainly instead of hanging on "Checking…"
+            again = "try again later" if hosting.is_hosted() else "restart Retrack"
             session.fail("Something went wrong inside Retrack",
                          f"Your file is fine. Press Try the check again; if it happens again, "
-                         f"restart Retrack. ({type(e).__name__})")
+                         f"{again}. ({type(e).__name__})")
     finally:
         if session.phase == "finish":
             session.finished |= set(session.todo)
@@ -322,7 +344,7 @@ class Config:
     swap the MLC and Claude for fakes."""
 
     def __init__(self, make_client, mock, sessions, make_name_matcher, make_work_searcher, payments,
-                 webhook_secret="", log=None, make_claude=None, daily=None):
+                 webhook_secret="", log=None, make_claude=None, daily=None, limiter=None):
         self.payments = payments  # payments.StripePayments or DemoPayments
         self.webhook_secret = webhook_secret  # STRIPE_WEBHOOK_SECRET: checks Stripe's signature
         self.log = log or (lambda line: print(line, file=sys.stderr))  # event types and counts only
@@ -336,6 +358,8 @@ class Config:
         self.make_work_searcher = make_work_searcher
         self.make_claude = make_claude or _anthropic_client
         self.daily = daily if daily is not None else DailySpend(daily_limit_from_env(os.environ))
+        # Hosted only: per-IP limits on uploads, checks, payments and invite-code guesses.
+        self.limiter = limiter if limiter is not None else hosting.RateLimiter()
 
 
 def _anthropic_client():
@@ -356,14 +380,20 @@ def make_handler(config):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if hosting.is_hosted():
+                # Always HTTPS from now on, and never shown inside another site's frame.
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
+                self.send_header("X-Frame-Options", "DENY")
             for name, value in headers:
                 self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
 
-        def _redirect(self, location):
+        def _redirect(self, location, headers=()):
             self.send_response(303)  # "see other": after a form post, go to this page with GET
             self.send_header("Location", location)
+            for name, value in headers:
+                self.send_header(name, value)
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -372,6 +402,10 @@ def make_handler(config):
             # say where a request came from in the Origin header, so refuse anything
             # that isn't this page. (This guards against "cross-site request forgery".)
             origin = self.headers.get("Origin")
+            if hosting.is_hosted():
+                # Hosted: only RETRACK_ORIGIN (no setting: refuse every POST). Every browser sends
+                # Origin on a form POST, so a missing one is refused too.
+                return not origin or origin.rstrip("/") not in hosting.allowed_origins()
             if not origin or origin == "null":
                 return origin == "null"
             port = self.server.server_port
@@ -393,21 +427,70 @@ def make_handler(config):
                 return self._send(410, pages.error_page(
                     "This check has ended", EXPIRED_TEXT, mock,
                     action='<a class="btn" href="/">Upload again</a>'))
+            when = ("after 60 minutes, when you press Delete my files now, or when Retrack restarts"
+                    if hosting.is_hosted() else "when you press Delete my files now or stop it")
             self._send(404, pages.error_page(
                 "This check has ended",
-                "Retrack deletes files when you press Delete my files now or stop it, so this page "
+                f"Retrack deletes files {when}, so this page "
                 "is no longer here. Upload your spreadsheet again to start a new check.", mock))
+
+        # -- hosted: the invite code and the rate limits --
+        def _locked_out(self):
+            """Hosted, without the invite cookie: send them to /invite. Returns True if it did."""
+            if not hosting.is_hosted() or hosting.cookie_is_valid(self.headers.get("Cookie")):
+                return False
+            self._redirect("/invite")
+            return True
+
+        def _ip(self):
+            return hosting.client_ip(self.headers.get("X-Forwarded-For"), self.client_address[0])
+
+        def _rate_limited(self, *actions):
+            """Hosted: count this attempt for each action; if one is over its limit, say so (429).
+            The IP address is only a key in memory: it's never logged or stored on disk."""
+            if not hosting.is_hosted():
+                return False
+            ip = self._ip()
+            if all(config.limiter.allow(ip, a) for a in actions):
+                return False
+            self._send(429, pages.error_page(
+                "Too many tries", "That’s a lot of attempts from your connection in a short time. "
+                "Wait a while, then try again. Nothing was charged.", mock), headers=[("Retry-After", "900")])
+            return True
+
+        def get_invite(self, error=None, status=200):
+            if not hosting.is_hosted():
+                return self._redirect("/")
+            self._send(status, pages.invite_page(mock, error=error))
+
+        def post_invite(self):
+            if not hosting.is_hosted():
+                return self._redirect("/")
+            if self._rate_limited("invite"):
+                return
+            code = (self._form().get("code") or [""])[0]
+            if not hosting.code_is_right(code):
+                return self.get_invite(error=("That code didn’t work",
+                                              "Check the invite code you were sent, then try again."), status=403)
+            self._redirect("/", headers=[("Set-Cookie", hosting.invite_cookie())])
 
         # -- routing --
         def do_GET(self):
             url = urlsplit(self.path)
-            if url.path in ("/", "/index.html"):
-                notice = "Your files were deleted from this computer." if url.query == "deleted=1" else ""
-                return self._send(200, pages.home_page(mock, notice=notice))
-            if url.path == "/privacy":
-                return self._send(200, pages.privacy_page(mock, config.payments.mode))
+            if url.path == "/health":  # Render's health check: no invite code, no catalog data
+                return self._json(200, {"ok": True})
+            if url.path == "/invite":
+                return self.get_invite()
             if url.path == "/favicon.ico":
                 return self._send(204, b"", "image/x-icon")  # no icon; just don't log an error
+            if url.path == "/privacy":  # public, so testers can read it before entering the code
+                return self._send(200, pages.privacy_page(mock, config.payments.mode))
+            if self._locked_out():
+                return
+            if url.path in ("/", "/index.html"):
+                notice = (f"Your files were deleted from {pages.where_words()}."
+                          if url.query == "deleted=1" else "")
+                return self._send(200, pages.home_page(mock, notice=notice))
             if url.path == "/template.csv":
                 return self._send(200, TEMPLATE_CSV, "text/csv; charset=utf-8",
                                   [("Content-Disposition", 'attachment; filename="retrack-template.csv"')])
@@ -428,7 +511,13 @@ def make_handler(config):
             if self._from_another_site():
                 return self.send_error(403, "Only the Retrack page itself can send this.")
             try:
+                if url.path == "/invite":
+                    return self.post_invite()
+                if self._locked_out():
+                    return
                 if url.path == "/upload":
+                    if self._rate_limited("upload"):
+                        return
                     return self.post_upload()
                 match = SESSION_PATH.match(url.path)
                 if not match:
@@ -436,6 +525,9 @@ def make_handler(config):
                 session = config.sessions.get(match.group(1))
                 if session is None:
                     return self._gone(match.group(1))
+                actions = RATE_LIMITED.get(match.group(2), ())
+                if actions and self._rate_limited(*actions):
+                    return
                 getattr(self, "post_" + re.sub(r"[^a-z]", "_", match.group(2)), self._not_found)(session)
             except UploadError as e:
                 self._send(400, pages.home_page(mock, error=("Retrack couldn’t use that", str(e))))
@@ -665,6 +757,8 @@ def make_handler(config):
 
         def _base_url(self):
             """Where Stripe should send the customer back: this same Retrack, as the browser sees it."""
+            if hosting.is_hosted():
+                return hosting.public_base_url()  # never the Host header: a visitor could set it
             port = self.server.server_port
             host = self.headers.get("Host", "")
             return f"http://{host}" if host in (f"localhost:{port}", f"127.0.0.1:{port}") else f"http://localhost:{port}"
@@ -799,8 +893,10 @@ def make_handler(config):
                     return ("Stripe didn’t answer",
                             f"Nothing was charged. Wait a minute and press the button again. ({e})")
                 # Stripe said no to the request itself: retrying gets the same answer
+                where = ("Please try again later." if hosting.is_hosted()
+                         else "The details are in the terminal where Retrack is running.")
                 return ("Stripe rejected the payment setup", "Stripe rejected the payment setup. "
-                        "Nothing was charged. The details are in the terminal where Retrack is running.")
+                        f"Nothing was charged. {where}")
             session.order = {"songs": songs, "addons": addons, "covers": covers, "checkout_id": checkout.id,
                              "url": checkout.url, "amount": amount}
             self._redirect(checkout.url)
@@ -964,12 +1060,22 @@ def make_handler(config):
     return Handler
 
 
+class RetrackServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """A request crashed. Locally: the usual traceback, to debug. Hosted: only the kind of
+        error, because Render keeps its logs and a traceback could quote catalog data."""
+        if not hosting.is_hosted():
+            return super().handle_error(request, client_address)
+        print(f"Retrack: a request failed ({sys.exc_info()[0].__name__}).", file=sys.stderr)
+
+
 def start_server(make_client, mock=False, host=HOST, port=PORT, sessions=None,
                  make_name_matcher=None, make_work_searcher=None, payments=None, webhook_secret=None, log=None,
-                 make_claude=None, daily=None):
+                 make_claude=None, daily=None, limiter=None):
     """Open the port and return the server (not running yet). port=0 picks any free port.
 
-    The server always listens on `host`, which defaults to 127.0.0.1 (this computer only).
+    The server listens on `host`, which defaults to 127.0.0.1 (this computer only); main()
+    passes 0.0.0.0 in hosted mode.
     """
     sessions = sessions or SessionStore()  # clears leftovers from a crashed run
     # Each factory gets the metered AI client (None with --mock) and returns a matcher/searcher.
@@ -984,8 +1090,8 @@ def start_server(make_client, mock=False, host=HOST, port=PORT, sessions=None,
     if webhook_secret is None:
         webhook_secret = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
     config = Config(make_client, mock, sessions, make_name_matcher, make_work_searcher, payments,
-                    webhook_secret, log, make_claude, daily)  # daily=None: reads RETRACK_AI_DAILY_LIMIT_USD
-    server = ThreadingHTTPServer((host, port), make_handler(config))
+                    webhook_secret, log, make_claude, daily, limiter)  # daily=None: reads RETRACK_AI_DAILY_LIMIT_USD
+    server = RetrackServer((host, port), make_handler(config))
     server.sessions = sessions
     server.payments = payments
     server.ai_daily = config.daily
@@ -1013,6 +1119,13 @@ def main(argv=None, open_browser=webbrowser.open):
     parser.add_argument("--port", type=int, default=PORT, help=f"port to use (default: {PORT})")
     args = parser.parse_args(argv)
     load_env()  # .env in this folder, if there is one: no need to export variables by hand
+    hosted = hosting.is_hosted()
+    host, port = (hosting.HOSTED_HOST, hosting.hosted_port()) if hosted else (HOST, args.port)
+    if hosted:
+        sample = args.mock or args.mock_mlc  # sample MLC data: the MLC login isn't needed
+        for line in hosting.startup_warnings():
+            if not (sample and ("MLC_USERNAME" in line or "MLC_PASSWORD" in line)):
+                print(line, file=sys.stderr)  # names the variable, never its value
 
     if args.mock or args.mock_mlc:
         make_client = MockClient
@@ -1028,12 +1141,12 @@ def main(argv=None, open_browser=webbrowser.open):
         # --mock-mlc: the data side is sample data (mock=True: fake MLC, offline AI, the banner),
         # but payments come from the environment like a real run (still refusing live keys).
         payments = payments_from_env(os.environ, mock=False) if args.mock_mlc else None
-        server = start_server(make_client, args.mock or args.mock_mlc, port=args.port, payments=payments)
+        server = start_server(make_client, args.mock or args.mock_mlc, host=host, port=port, payments=payments)
     except (PaymentConfigError, AIConfigError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     except OSError:
-        print(port_busy_message(args.port))
+        print(port_busy_message(port))
         return 1
     if not (args.mock or args.mock_mlc):
         print(f"AI checks: up to ${server.ai_daily.limit_usd:.2f} a day ({DAILY_LIMIT_ENV}), and "
@@ -1046,13 +1159,28 @@ def main(argv=None, open_browser=webbrowser.open):
         print("Payments: no Stripe test keys found, so the pay button is Pay (demo).")
     elif server.payments.mode == LIVE:
         print("Payments: Stripe LIVE mode. Real cards will be charged.")
-    previous = stop_on_signals()
+    previous = stop_on_signals()  # Render stops a deploy with SIGTERM: the files are deleted then too
     try:
+        if hosted:
+            return run_hosted(server)
         return run_until_stopped(server, open_browser)
     finally:
         server.sessions.delete_all()  # uploaded files never outlive the server
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+
+
+def run_hosted(server):
+    """Hosted: answer requests until Render stops us. No browser to open."""
+    print(f"Retrack is running in hosted mode on port {server.server_port}. "
+          "Restarting or redeploying deletes every session in progress.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Stopped.")
+    finally:
+        server.server_close()
+    return 0
 
 
 def stop_on_signals():

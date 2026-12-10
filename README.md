@@ -32,7 +32,7 @@ You see the whole price before paying, one part per line (4 songs Ã— $5.00 = $20
 
 ## Privacy and your data
 
-- **Your file stays on the computer running Retrack.** It's deleted after 60 minutes, when you press *Delete my files now*, or when Retrack stops.
+- **Your file stays on the computer running Retrack** (for the hosted test version, Retrack's server, not your computer). It's deleted after 60 minutes, when you press *Delete my files now*, or when Retrack stops.
 - **Only what's needed goes to The MLC:** the ISRCs and MLC song codes, never the whole file.
 - **The AI is opt-in and runs only after checkout.** The free check never uses it. If you buy Smart names or AI search, only the titles and writer names of the songs you pay for are sent. ISRCs, audio and money figures never are.
 - **Retrack never sees your card.** Stripe's own page takes it.
@@ -45,11 +45,11 @@ Retrack is not affiliated with or endorsed by The MLC. Data comes from The MLCâ€
 
 ## Status
 
-**In testing.** Retrack runs locally, payments use Stripe test mode, and the price is a placeholder. It isn't a hosted service yet.
+**In testing.** Retrack runs locally, payments use Stripe test mode, and the price is a placeholder. An invite-only test version can run on Render for outside testers (files on Retrack's server, deleted within 60 minutes); it isn't a public service yet.
 
 ## For developers
 
-- [docs/SETUP.md](docs/SETUP.md): install, `.env`, Stripe test keys, webhooks, MLC API access, hosting notes
+- [docs/SETUP.md](docs/SETUP.md): install, `.env`, Stripe test keys, webhooks, MLC API access, hosting on Render
 - [docs/CLI.md](docs/CLI.md): the command line: `import`, `--ai-search`, `--fix`, the HTML report, the CSV format
 - [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md): the web app step by step, architecture, AI costs, known limits, roadmap
 
