@@ -25,13 +25,50 @@ import requests
 BASE_URL = "https://public-api.themlc.com"
 
 
+# Statuses from POST /oauth/token that mean "your login details are wrong", not "try later".
+LOGIN_REFUSED = (400, 401, 403)
+
+
 class MLCError(Exception):
-    """Anything that went wrong talking to The MLC."""
+    """Anything that went wrong talking to The MLC.
+
+    It carries what a person needs to find the cause: which endpoint, the HTTP status
+    (None when no answer came back at all) and The MLC's own message. It never holds the
+    username, password or token: MLCClient blanks them out before raising.
+    """
+
+    def __init__(self, message, endpoint=None, status=None):
+        super().__init__(message)
+        self.message = message
+        self.endpoint = endpoint
+        self.status = status
+
+    def details(self):
+        """One line for the terminal: 'POST /oauth/token -> HTTP 401: Bad credentials'."""
+        if self.endpoint is None:
+            return self.message
+        status = f"HTTP {self.status}" if self.status is not None else "no HTTP answer"
+        return f"POST {self.endpoint} -> {status}: {self.message}"
 
 
 class MLCAuthError(MLCError):
     """The MLC refused our login (or there are no login details). Retrying won't help;
     the credentials in .env need fixing."""
+
+
+def error_message(resp):
+    """The MLC's own words from an error answer. The spec gives no error shape for
+    non-200 answers, so try the usual JSON fields, then fall back to the raw text."""
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        for key in ("errorDescription", "error_description", "message", "error", "detail", "title"):
+            if data.get(key):
+                return str(data[key])[:300]
+    text = (resp.text or "").strip()
+    return text[:300] if text else "(empty answer)"
 
 
 def split_name(full_name):
@@ -68,34 +105,84 @@ class MLCClient:
         self.timeout = timeout
         self.session = requests.Session()
         self._token = None
+        self.last_status = None  # HTTP status of the last call, or None if nothing came back
+
+    def _hide_secrets(self, text):
+        """Blank out the username, password and token, in case an answer echoes them."""
+        for secret in (self.username, self.password, self._token):
+            if secret:
+                text = text.replace(secret, "***")
+        return text
+
+    def _send(self, path, body, headers=None):
+        """One POST. A network failure (timeout, no connection) becomes an MLCError too."""
+        self.last_status = None
+        try:
+            resp = self.session.post(f"{self.base_url}{path}", json=body, headers=headers,
+                                     timeout=self.timeout)
+            self.last_status = resp.status_code  # for `mlc-check`, which shows it
+            return resp
+        except requests.RequestException as e:
+            raise MLCError(self._hide_secrets(f"no answer ({type(e).__name__}: {e})"[:300]),
+                           endpoint=path) from None
+
+    def _fail(self, path, resp, error_class=MLCError):
+        return error_class(self._hide_secrets(error_message(resp)), endpoint=path,
+                           status=resp.status_code)
+
+    def _json(self, path, resp):
+        try:
+            return resp.json()
+        except ValueError:  # e.g. an HTML error page with status 200
+            text = self._hide_secrets((resp.text or "").strip()[:200])
+            raise MLCError(f"the answer wasn't JSON: {text or '(empty answer)'}", endpoint=path,
+                           status=resp.status_code) from None
 
     def _login(self):
-        resp = self.session.post(
-            f"{self.base_url}/oauth/token",
-            json={"username": self.username, "password": self.password},
-            timeout=self.timeout,
-        )
-        if resp.status_code != 200:
-            raise MLCAuthError(f"Login failed ({resp.status_code}): {resp.text[:200]}")
-        data = resp.json()
+        path = "/oauth/token"
+        # Spec (AuthRequest): {"username", "password", "refreshToken"}; we send the first two.
+        resp = self._send(path, {"username": self.username, "password": self.password})
+        if resp.status_code in LOGIN_REFUSED:
+            raise self._fail(path, resp, MLCAuthError)
+        if not 200 <= resp.status_code < 300:  # 5xx and the like: The MLC's side, try later
+            raise self._fail(path, resp)
+        # Spec (AuthRespoonse, sic): accessToken, error, errorDescription, expiresIn, ...
+        data = self._json(path, resp)
+        if not isinstance(data, dict):
+            raise MLCError("the login answer wasn't a JSON object", endpoint=path, status=resp.status_code)
         if data.get("error"):
-            raise MLCAuthError(f"Login failed: {data.get('errorDescription') or data['error']}")
+            message = data.get("errorDescription") or data["error"]
+            raise MLCAuthError(self._hide_secrets(str(message)[:300]), endpoint=path, status=resp.status_code)
+        if not data.get("accessToken"):
+            # Name the fields we did get (never their values) so a renamed field shows up.
+            raise MLCAuthError(f"no accessToken in the answer (fields: {', '.join(sorted(data)) or 'none'})",
+                               endpoint=path, status=resp.status_code)
         self._token = data["accessToken"]
 
     def _post(self, path, body):
         if self._token is None:
             self._login()
-        headers = {"Authorization": f"Bearer {self._token}"}
-        resp = self.session.post(f"{self.base_url}{path}", json=body, headers=headers, timeout=self.timeout)
+        resp = self._send(path, body, {"Authorization": f"Bearer {self._token}"})
         if resp.status_code == 401:  # token expired -> log in again once
             self._login()
-            headers = {"Authorization": f"Bearer {self._token}"}
-            resp = self.session.post(f"{self.base_url}{path}", json=body, headers=headers, timeout=self.timeout)
+            resp = self._send(path, body, {"Authorization": f"Bearer {self._token}"})
         if resp.status_code == 404:
             return []
-        if resp.status_code != 200:
-            raise MLCError(f"POST {path} failed ({resp.status_code}): {resp.text[:200]}")
-        return resp.json() or []
+        # The spec lists 200 and 201 for every search; only 200 has a body schema, but
+        # any 2xx is a success, not an error.
+        if not 200 <= resp.status_code < 300:
+            raise self._fail(path, resp)
+        try:
+            return resp.json() or []
+        except ValueError:
+            pass
+        if not (resp.text or "").strip():
+            return []  # an empty 2xx answer: nothing found
+        return self._json(path, resp)  # not JSON: this raises an MLCError saying what came back
+
+    def check_login(self):
+        """Log in and nothing else (for `python -m retrack mlc-check`)."""
+        self._login()
 
     def search_recordings(self, isrc):
         return self._post("/search/recordings", {"isrc": isrc})

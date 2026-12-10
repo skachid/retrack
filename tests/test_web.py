@@ -425,6 +425,22 @@ def test_mlc_problems_are_explained(tmp_path, client, expected):
         srv.shutdown(); srv.server_close(); srv.sessions.delete_all()
 
 
+class LoginRefusedWithDetails(MockClient):
+    def search_recordings(self, isrc):
+        raise MLCAuthError("Bad credentials", endpoint="/oauth/token", status=401)
+
+
+def test_mlc_failure_details_go_to_the_terminal(tmp_path, capsys):
+    srv = start(tmp_path, LoginRefusedWithDetails, mock=False)
+    try:
+        sid = upload_ok(srv)
+        scan(srv, sid)
+        assert wait_done(srv, sid)["state"] == "failed"
+        assert "MLC call failed: POST /oauth/token -> HTTP 401: Bad credentials" in capsys.readouterr().err
+    finally:
+        srv.shutdown(); srv.server_close(); srv.sessions.delete_all()
+
+
 def test_claude_not_set_up_is_explained_before_paying(tmp_path):
     def no_claude():
         raise RuntimeError("no ANTHROPIC_API_KEY")

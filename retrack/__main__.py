@@ -1,6 +1,7 @@
 """Command line entry point.
 
     python -m retrack import my_sheet.xlsx --out catalog.csv   # any spreadsheet -> catalog.csv
+    python -m retrack mlc-check USRC17607839   # test the MLC login and one ISRC lookup
     python -m retrack catalog.csv --mock
     python -m retrack catalog.csv --out report.csv
     python -m retrack catalog.csv --smart-names   # needs ANTHROPIC_API_KEY
@@ -16,7 +17,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import importer
+from . import importer, mlc_check
 from .env import load_env
 from .checker import check_catalog, load_catalog
 from .fixes import (FIXES_DIR, TEMPLATE_HELP, FixPackError, ask_for_attestation, build_fix_pack,
@@ -33,6 +34,8 @@ def main(argv=None, input_fn=input, stdin_is_tty=None):
     load_env()  # .env in this folder, if there is one
     if argv[:1] == ["import"]:  # python -m retrack import my_sheet.xlsx --out catalog.csv
         return importer.main(argv[1:], input_fn=input_fn, stdin_is_tty=stdin_is_tty)
+    if argv[:1] == ["mlc-check"]:  # python -m retrack mlc-check USRC17607839
+        return mlc_check.main(argv[1:])
 
     parser = argparse.ArgumentParser(description="Check a music catalog against The MLC for royalty gaps.")
     parser.add_argument("catalog", help="CSV with columns: title, artist, isrc, writers (writers split by ';')")
@@ -85,7 +88,7 @@ def main(argv=None, input_fn=input, stdin_is_tty=None):
               file=sys.stderr)
         return 1
     except (MLCError, ValueError, FileNotFoundError) as e:
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error: {e.details() if isinstance(e, MLCError) else e}", file=sys.stderr)
         return 1
 
     print_summary(results)

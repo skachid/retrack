@@ -198,6 +198,17 @@ FINISH_NO_AI = ("The AI service isn’t set up on this computer, so Retrack coul
                 "Those songs need checking by hand.")
 
 
+def log_mlc_failure(e, log=None):
+    """Tell the person running Retrack why an MLC call failed: endpoint, HTTP status and
+    The MLC's message. The page only says "didn't answer"; the terminal says why.
+    MLCError never holds the username, password or token (MLCClient blanks them out)."""
+    log = log or (lambda line: print(line, file=sys.stderr))
+    if isinstance(e, MLCError):
+        log(f"MLC call failed: {e.details()}")
+    elif isinstance(e, requests.RequestException):  # only from a client that doesn't wrap them
+        log(f"MLC call failed: no answer ({type(e).__name__})")
+
+
 def run_scan(session, make_client, name_matcher, work_searcher, on_done=None):
     """Check the rows listed in session.todo, updating session.done as it goes.
     Runs in its own thread.
@@ -223,6 +234,7 @@ def run_scan(session, make_client, name_matcher, work_searcher, on_done=None):
             session.done += 1
         session.state = "done"
     except Exception as e:
+        log_mlc_failure(e)
         if session.phase == "finish":
             # The songs are paid for: never strand them on an error page. Keep what we
             # have; the fix page says which songs need checking by hand, and why.

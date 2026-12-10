@@ -119,6 +119,14 @@ The HTML file is self-contained: no JavaScript, no web fonts, nothing loaded fro
 
 If you see "Port 8000 is already in use", an earlier `--serve` is probably still running in another terminal window. Press Ctrl+C there first.
 
+## Test your MLC access (`mlc-check`)
+
+```bash
+python -m retrack mlc-check USRC17607839
+```
+
+Logs in to The MLC and looks up that one ISRC, nothing else. For each step it prints the endpoint, the HTTP status and, if it failed, The MLC's own message. A 400, 401 or 403 from the login means The MLC turned down `MLC_USERNAME`/`MLC_PASSWORD`. It never prints the username, password or token. The web app prints the same details in its terminal whenever an MLC call fails.
+
 ## Catalog CSV format
 
 ```csv
