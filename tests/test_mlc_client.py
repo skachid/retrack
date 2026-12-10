@@ -162,6 +162,18 @@ def test_the_id_token_is_sent_first_with_no_wasted_calls():
     assert sent_auth(client) == [f"Bearer {ID_TOKEN}"] and client.token_kind == "idToken"
 
 
+def test_expired_id_token_mid_check_logs_in_again_and_carries_on():
+    found = [{"mlcsongCode": "AB1234"}]
+    fresh_login = answer(200, {"accessToken": "tok-new", "idToken": "id-new"})
+    client = client_with(LOGIN_BOTH, answer(200, found),   # first song: fine
+                         REFUSED, fresh_login, answer(200, found),  # second: expired -> log in -> retry
+                         answer(200, found))                # third: the new token straight away
+    for _ in range(3):
+        assert client.search_recordings("USRC17607839") == found
+    assert sent_auth(client) == [f"Bearer {ID_TOKEN}", f"Bearer {ID_TOKEN}", "Bearer id-new", "Bearer id-new"]
+    assert client.token_kind == "idToken"  # an expired token isn't a reason to switch tokens
+
+
 def test_refused_id_token_falls_back_to_the_access_token_and_keeps_it():
     found = [{"mlcsongCode": "AB1234"}]
     client = client_with(LOGIN_BOTH, REFUSED, LOGIN_BOTH, REFUSED, answer(200, found),

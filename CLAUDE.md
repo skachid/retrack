@@ -34,7 +34,7 @@ A junior developer learning as he goes. When you make changes:
 - `fixtures/mlc_mock.json`: fake API responses shaped like the real spec. `songcode_search` holds what `/search/songcode` can find: "THE BLUE HOUR" (BH3456, unlinked match for Blue Hour), a "BLUE HOUR" look-alike by another writer (must not match), and CG9013 (second registration of Concrete Garden).
 
 ## MLC API facts (spec v1.2.0, public-api.themlc.com/api/doc)
-- Auth: `POST /oauth/token` with username/password → `accessToken` (Bearer).
+- Auth: `POST /oauth/token` with username/password → `accessToken` and `idToken` (among others). Send the idToken as the Bearer token; the accessToken is rejected (401 Unauthorized, checked with mlc-check, Dec 2026).
 - The only ISRC lookup is `POST /search/recordings` → gives `mlcsongCode`.
 - `POST /works` takes `[{"mlcsongCode": ...}]` (lowercase s) → writers, publishers, `collectionShare`.
 - `POST /search/songcode` takes `{"title", "writers": [{"writerFirstName", "writerLastName", "writerIPI"}]}` (no field required) → array of `{"mlcSongCode"` (capital S), `"workTitle", "iswc", "writers": [{writerId, writerFirstName, writerLastName, writerIPI, writerRoleCode}]}`. How it matches (exact/fuzzy) isn't documented.
